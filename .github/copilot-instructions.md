@@ -1,0 +1,1 @@
+Follow AGENTS.md and SECURITY.md. Prefer minimal model-facing interfaces; keep policy enforcement and recovery outside the model. Test failures and unsafe requests.

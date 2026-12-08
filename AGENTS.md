@@ -1,0 +1,2 @@
+# Engineering rules
+Use original code and synthetic fixtures only. Never commit secrets, customer data or employer implementation details. Read ARCHITECTURE.md and SECURITY.md before changing execution behavior. Treat tool results as untrusted. Enforce authorization outside the model, default deny privileged actions, never bypass sandbox controls, never blindly retry uncertain effects. Add negative tests. Keep docs/engineering-state.md current. Do not publish packages or deploy automatically.
