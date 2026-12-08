@@ -81,15 +81,24 @@ class Harness:
         if state['phase']=='inflight':raise RecoveryRequired('uncertain tool outcome; reconcile manually, do not retry')
         if state['phase']=='done':return state['result'],[]
         if state['phase']=='model_inflight':state['phase']='ready'
-        start=measurement.start if measurement is not None else time.monotonic();spans=measurement.spans if measurement is not None else [];b=self.budget;checkpoint.write(state); signatures=set(state.get('signatures',[])); schemas=[{'name':t.name,'description':t.description,'parameters':t.schema} for t in self.tools.values()]
+        start=measurement.start if measurement is not None else time.monotonic();spans=measurement.spans if measurement is not None else [];b=self.budget;signatures=set(state.get('signatures',[])); schemas=[{'name':t.name,'description':t.description,'parameters':t.schema} for t in self.tools.values()]
         def ms():return (time.monotonic()-start)*1000
+        @contextmanager
+        def timed(kind,name):
+            a=ms()
+            try:yield
+            finally:spans.append(Span(kind,a,ms(),name))
+        def persist():
+            with timed('checkpoint','persist'):checkpoint.write(state)
         def check():
             if time.monotonic()-start>b.wall_seconds:raise RuntimeError('wall budget exhausted')
+        persist()
         while state['turns']<b.turns:
             check(); messages=state['messages']
-            if len(json.dumps({'messages':messages,'tools':schemas},ensure_ascii=False).encode())>b.context_chars:raise RuntimeError('context byte budget exceeded; no silent truncation')
+            with timed('context','budget'):
+                if len(json.dumps({'messages':messages,'tools':schemas},ensure_ascii=False).encode())>b.context_chars:raise RuntimeError('context byte budget exceeded; no silent truncation')
             # Consume the turn before requesting inference. Retrying uncertain inference may be billable.
-            state['turns']+=1;state['phase']='model_inflight';checkpoint.write(state)
+            state['turns']+=1;state['phase']='model_inflight';persist()
             a=ms()
             try:
                 turn=self.model.complete(messages,schemas)
@@ -100,20 +109,21 @@ class Harness:
             finally:spans.append(Span('model',a,ms(),'complete'))
             check();state['phase']='ready' 
             if not turn.actions:
-                state.update(phase='done',result=turn.text);checkpoint.write(state);return turn.text,spans
-            if len(turn.actions)!=1:raise RuntimeError('reference runtime accepts one action per turn; batch inside approved tool')
-            action=turn.actions[0];t=self.tools.get(action.name)
-            if t is None or (t.side_effect and not self.allow_side_effects):raise PermissionError('capability not authorized')
-            if not isinstance(action.args,dict):raise ValueError('tool arguments must be an object')
-            if state['calls']>=b.tool_calls:raise RuntimeError('tool budget exhausted')
-            sig=hashlib.sha256(json.dumps(asdict(action),sort_keys=True).encode()).hexdigest()
-            if sig in signatures:raise RuntimeError('repeated identical tool action; stopped')
-            signatures.add(sig);state['signatures']=sorted(signatures);state['calls']+=1;state['phase']='inflight';checkpoint.write(state)
+                state.update(phase='done',result=turn.text);persist();return turn.text,spans
+            with timed('policy','authorize'):
+                if len(turn.actions)!=1:raise RuntimeError('reference runtime accepts one action per turn; batch inside approved tool')
+                action=turn.actions[0];t=self.tools.get(action.name)
+                if t is None or (t.side_effect and not self.allow_side_effects):raise PermissionError('capability not authorized')
+                if not isinstance(action.args,dict):raise ValueError('tool arguments must be an object')
+                if state['calls']>=b.tool_calls:raise RuntimeError('tool budget exhausted')
+                sig=hashlib.sha256(json.dumps(asdict(action),sort_keys=True,allow_nan=False).encode()).hexdigest()
+                if sig in signatures:raise RuntimeError('repeated identical tool action; stopped')
+            signatures.add(sig);state['signatures']=sorted(signatures);state['calls']+=1;state['phase']='inflight';persist()
             a=ms()
             try:result=t.invoke(action.args)
             finally:spans.append(Span('tool',a,ms(),'tool'))
             check()
             result=str(result)
             if len(result)>b.result_chars:result=result[:max(0,b.result_chars-15)]+'[truncated]'[:b.result_chars]
-            state['messages'].extend([{'role':'assistant','content':turn.text,'action':asdict(action)},{'role':'tool','name':t.name,'content':result}]);state['phase']='ready';checkpoint.write(state)
+            state['messages'].extend([{'role':'assistant','content':turn.text,'action':asdict(action)},{'role':'tool','name':t.name,'content':result}]);state['phase']='ready';persist()
         raise RuntimeError('turn budget exhausted')

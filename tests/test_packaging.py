@@ -55,7 +55,8 @@ class Tests(unittest.TestCase):
             self.assertTrue(x.record.accepted)
             self.assertEqual((x.record.input_tokens,x.record.output_tokens),(30,5))
             self.assertNotIn('SENSITIVE_SYNTHETIC_TASK',str(x.record))
-            self.assertEqual([s.kind for s in x.record.spans],['model','tool','model','eval'])
+            self.assertEqual([s.kind for s in x.record.spans if s.kind in {'model','tool','eval'}],['model','tool','model','eval'])
+            self.assertEqual({s.kind for s in x.record.spans},{'model','tool','eval','checkpoint','context','policy'})
 
     def test_failed_attempt_is_recorded(self):
         h=Harness(UsageModel(),Registry([]),[],model_identity='script-v1')
